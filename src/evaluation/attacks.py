@@ -12,8 +12,10 @@ from typing import Optional
 import numpy as np
 import pandas as pd
 from sklearn.cluster import KMeans
-from sklearn.metrics import pairwise_distances_argmin_min
-from sklearn.preprocessing import StandardScaler
+from sklearn.compose import ColumnTransformer
+from sklearn.impute import SimpleImputer
+from sklearn.pipeline import Pipeline
+from sklearn.preprocessing import OneHotEncoder, StandardScaler
 
 logger = logging.getLogger(__name__)
 
@@ -38,7 +40,7 @@ class PrivacyAttacks:
     Runs three complementary privacy attacks:
       1. Singling-out  (Anonymeter) — can a single record be uniquely identified?
       2. Linkability   (Anonymeter) — can partial attributes re-link to an individual?
-      3. CMLA          (custom)     — do synthetic cluster medoids reveal real record structure?
+      3. CMLA          (custom)     — does synthetic data reveal membership leakage?
 
     Args:
         real:       training split of the real dataset
@@ -151,7 +153,7 @@ class PrivacyAttacks:
             return self._failed_result("Linkability", str(exc))
 
     # ------------------------------------------------------------------
-    # 3. CMLA — Cluster-Medoid Leakage Attack (custom)
+    # 3. CMLA — Cluster-assisted Membership Leakage Analysis (custom)
     # ------------------------------------------------------------------
 
     def cmla_leakage(
@@ -160,107 +162,131 @@ class PrivacyAttacks:
         distance_percentile: float = 5.0,
     ) -> AttackResult:
         """
-        Custom structural leakage attack.
+        Cluster-assisted nearest-record leakage attack.
 
-        Concept: cluster the REAL data into neighbourhoods, find the true
-        medoid of each neighbourhood (the most central real record), then
-        measure how close synthetic points come to those medoids.
-
-        If synthetic points land very close to real medoids, the generator
-        has memorised the structural 'skeleton' of the real data — a form
-        of leakage that Singling-Out and Linkability don't catch.
-
-        Key fix vs. naive implementations:
-          - Data is z-score normalised before distance calculation.
-            Without this, high-variance columns (e.g. capital-gain 0–99k)
-            dominate the distance metric and the attack is meaningless.
-          - The leakage threshold is data-adaptive: a record is "too close"
-            if its distance falls below the `distance_percentile`-th percentile
-            of all pairwise real-to-real distances. This replaces the broken
-            hardcoded 0.05 threshold.
+        The leakage decision compares every synthetic record with all training
+        records. The threshold is calibrated from held-out control records'
+        nearest-training-record distances, so calibration and evaluation use
+        the same distance. Clusters are retained only to report where flagged
+        records occur; medoids are not used as the leakage decision rule.
 
         Args:
-            n_clusters:           number of real-data neighbourhoods
-            distance_percentile:  bottom X% of real-real distances = "too close"
+            n_clusters:           number of diagnostic training clusters
+            distance_percentile:  control-distance percentile for the threshold
         """
         logger.info("Running CMLA attack ...")
         try:
-            # --- Prep: numeric only, z-score normalise ---
-            real_num = self.real.select_dtypes(include=[np.number]).copy()
-            syn_num = self.syn[real_num.columns].copy()
+            if len(self.real) == 0 or len(self.control) == 0 or len(self.syn) == 0:
+                return self._failed_result("CMLA", "Empty input data.")
 
-            if real_num.shape[1] == 0:
-                return self._failed_result("CMLA", "No numeric columns found.")
+            columns = list(self.real.columns)
+            numeric = self.real[columns].select_dtypes(include=[np.number]).columns.tolist()
+            categorical = [column for column in columns if column not in numeric]
+            transformers = []
+            if numeric:
+                transformers.append((
+                    "numeric",
+                    Pipeline([
+                        ("imputer", SimpleImputer(strategy="median")),
+                        ("scaler", StandardScaler()),
+                    ]),
+                    numeric,
+                ))
+            if categorical:
+                try:
+                    encoder = OneHotEncoder(handle_unknown="ignore", sparse_output=False)
+                except TypeError:
+                    encoder = OneHotEncoder(handle_unknown="ignore", sparse=False)
+                transformers.append((
+                    "categorical",
+                    Pipeline([
+                        ("imputer", SimpleImputer(strategy="most_frequent")),
+                        ("encoder", encoder),
+                    ]),
+                    categorical,
+                ))
+            preprocessor = ColumnTransformer(transformers, remainder="drop", sparse_threshold=0)
+            real_scaled = np.asarray(preprocessor.fit_transform(self.real[columns]), dtype=np.float64)
+            syn_scaled = np.asarray(preprocessor.transform(self.syn[columns]), dtype=np.float64)
+            control_scaled = np.asarray(preprocessor.transform(self.control[columns]), dtype=np.float64)
 
-            scaler = StandardScaler()
-            real_scaled = scaler.fit_transform(real_num.fillna(0))
-            syn_scaled = scaler.transform(syn_num.fillna(0))
+            train_distances = self._nearest_distances(control_scaled, real_scaled)
+            synthetic_distances = self._nearest_distances(syn_scaled, real_scaled)
+            threshold = float(np.percentile(train_distances, distance_percentile))
+            tolerance = 1e-9
+            control_flagged = train_distances <= threshold + tolerance
+            synthetic_flagged = synthetic_distances <= threshold + tolerance
+            control_rate = float(np.mean(control_flagged))
+            raw_rate = float(np.mean(synthetic_flagged))
+            residual = max(0.0, raw_rate - control_rate)
+            normalised_risk = residual / max(1e-12, 1.0 - control_rate)
 
-            # --- Step 1: cluster REAL data ---
-            k = min(n_clusters, len(real_scaled) - 1)
-            kmeans = KMeans(n_clusters=k, random_state=42, n_init="auto").fit(real_scaled)
-
-            # --- Step 2: find TRUE medoid of each real cluster ---
-            # (the actual real data point closest to the centroid)
-            real_medoids = []
-            for cluster_id in range(k):
-                mask = kmeans.labels_ == cluster_id
-                cluster_pts = real_scaled[mask]
-                if len(cluster_pts) == 0:
-                    continue
-                centroid = cluster_pts.mean(axis=0).reshape(1, -1)
-                closest_idx, _ = pairwise_distances_argmin_min(centroid, cluster_pts)
-                real_medoids.append(cluster_pts[closest_idx[0]])
-
-            real_medoids = np.array(real_medoids)
-
-            # --- Step 3: adaptive threshold ---
-            # Sample real-real pairwise distances to calibrate "too close"
-            sample_size = min(500, len(real_scaled))
-            rng = np.random.default_rng(self.random_seed)
-            sample_idx = rng.choice(
-                len(real_scaled), sample_size, replace=False
-            )
-            real_sample = real_scaled[sample_idx]
-
-            # Exclude each sampled row itself. Including self-matches makes
-            # the nearest distance exactly zero and collapses the threshold.
-            real_real_dists = []
-            for source_index, row in zip(sample_idx, real_sample):
-                other_rows = np.delete(real_scaled, source_index, axis=0)
-                distances = np.linalg.norm(other_rows - row, axis=1)
-                real_real_dists.append(float(np.min(distances)))
-            real_real_dists = np.asarray(real_real_dists)
-            threshold = np.percentile(real_real_dists, distance_percentile)
-
-            # --- Step 4: measure how close synthetic points are to real medoids ---
-            _, syn_to_medoid_dists = pairwise_distances_argmin_min(syn_scaled, real_medoids)
-            n_leaking = int(np.sum(syn_to_medoid_dists < threshold))
-            asr = n_leaking / len(syn_scaled)
+            # Clusters provide diagnostics only; the exact nearest-record search
+            # above remains the leakage decision rule.
+            k = min(n_clusters, max(1, len(real_scaled) - 1))
+            kmeans = KMeans(n_clusters=k, random_state=self.random_seed, n_init="auto").fit(real_scaled)
+            nearest_indices = self._nearest_indices(syn_scaled, real_scaled)
+            flagged_clusters = kmeans.labels_[nearest_indices[synthetic_flagged]]
+            cluster_counts = pd.Series(flagged_clusters).value_counts().sort_index().to_dict()
 
             logger.info(
-                "CMLA | threshold=%.4f (p%.0f of real-real dists) | "
-                "leaking=%d/%d (ASR=%.3f)",
-                threshold, distance_percentile, n_leaking, len(syn_scaled), asr,
+                "CMLA | threshold=%.4f (p%.0f of control-train dists) | "
+                "flagged=%d/%d (raw=%.3f, residual=%.3f, normalised=%.3f)",
+                threshold, distance_percentile, int(synthetic_flagged.sum()),
+                len(syn_scaled), raw_rate, residual, normalised_risk,
             )
 
             return AttackResult(
                 attack_name="CMLA",
-                risk_score=float(asr),
-                ci_lower=max(0.0, float(asr) - 0.02),   # approximate ±2% for ASR
-                ci_upper=min(1.0, float(asr) + 0.02),
+                risk_score=float(normalised_risk),
+                ci_lower=0.0,
+                ci_upper=1.0,
                 n_attacks_run=len(syn_scaled),
                 passed_threshold=False,
                 notes=(
                     f"k={k} | threshold={threshold:.4f} "
-                    f"(p{distance_percentile:.0f} real-real) | "
-                    f"leaking={n_leaking}/{len(syn_scaled)}"
+                    f"(p{distance_percentile:.0f} control-train) | "
+                    f"raw={raw_rate:.4f} | control={control_rate:.4f} | "
+                    f"flagged={int(synthetic_flagged.sum())}/{len(syn_scaled)} | "
+                    f"clusters={cluster_counts}"
                 ),
             )
 
         except Exception as exc:
             logger.error("CMLA attack failed: %s", exc)
             return self._failed_result("CMLA", str(exc))
+
+    @staticmethod
+    def _nearest_distances(queries: np.ndarray, reference: np.ndarray, chunk: int = 500) -> np.ndarray:
+        """Return each query's distance to its nearest reference row."""
+        reference = np.asarray(reference, dtype=np.float64)
+        reference_norm = np.sum(reference * reference, axis=1)
+        result = np.empty(len(queries), dtype=np.float64)
+        for start in range(0, len(queries), chunk):
+            query = np.asarray(queries[start:start + chunk], dtype=np.float64)
+            distances = (
+                np.sum(query * query, axis=1)[:, None]
+                - 2.0 * query @ reference.T
+                + reference_norm[None, :]
+            )
+            result[start:start + len(query)] = np.sqrt(np.maximum(distances.min(axis=1), 0.0))
+        return result
+
+    @classmethod
+    def _nearest_indices(cls, queries: np.ndarray, reference: np.ndarray, chunk: int = 500) -> np.ndarray:
+        """Return each query's nearest reference-row index."""
+        reference = np.asarray(reference, dtype=np.float64)
+        reference_norm = np.sum(reference * reference, axis=1)
+        result = np.empty(len(queries), dtype=np.int64)
+        for start in range(0, len(queries), chunk):
+            query = np.asarray(queries[start:start + chunk], dtype=np.float64)
+            distances = (
+                np.sum(query * query, axis=1)[:, None]
+                - 2.0 * query @ reference.T
+                + reference_norm[None, :]
+            )
+            result[start:start + len(query)] = np.argmin(distances, axis=1)
+        return result
 
     # ------------------------------------------------------------------
     # Internal helpers
