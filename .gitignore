@@ -3,6 +3,8 @@ data/input/
 
 data/output/*.csv
 data/output/*.png
+data/output/
+*.log
 
 
 venv/

@@ -173,6 +173,7 @@ def run_framework(filename: str, config: dict = RUN_CONFIG) -> None:
             syn=syn_df,
             control=control_df,
             n_attacks=config["n_attacks"],
+            random_seed=config["random_seed"],
         )
         so_result   = attacker.singling_out()
         link_result = attacker.linkability()
@@ -239,6 +240,11 @@ def run_framework(filename: str, config: dict = RUN_CONFIG) -> None:
             "violation_breakdown":    json.dumps(utility.column_violation_breakdown),
         }
         records.append(record)
+        # Preserve completed model results if a later model is stopped.
+        pd.DataFrame(records).to_csv(
+            output_dir / "partial_audit_report.csv",
+            index=False,
+        )
 
         logger.info(
             "%s | SO=%.3f | Link=%.3f | CMLA=%.3f | CorSim=%.3f | "

@@ -1305,6 +1305,12 @@ function escHtml(value) {
     .replace(/>/g, "&gt;");
 }
 
+function formatPercent(value, decimals = 2) {
+  const numeric = Number(value);
+  if (!Number.isFinite(numeric)) return "N/A";
+  return `${(numeric * 100).toFixed(decimals).replace(/0+$/, "").replace(/\.$/, "")}%`;
+}
+
 function startProgressSim(modelCount) {
   progressPct = 0;
   const fill = document.getElementById("progFill");
@@ -1385,7 +1391,7 @@ function renderModelCards(results, bestModel) {
     ];
 
     const metricsHtml = rows.map(row => {
-      const pct = Math.round((row.val || 0) * 100);
+      const pct = Number(row.val || 0) * 100;
       const isGood = row.type === "risk" ? row.val <= row.threshold : row.val >= row.threshold;
       const cls = skipped ? "" : isGood ? "good" : row.type === "risk" ? "bad" : "warn";
       const width = row.type === "risk" ? Math.min(pct * 3, 100) : Math.min(pct, 100);
@@ -1393,7 +1399,7 @@ function renderModelCards(results, bestModel) {
         <div class="met-row">
           <span class="met-label">${row.label}</span>
           <div class="met-bar-wrap"><div class="met-bar ${row.type}" data-w="${width}" style="width:0%"></div></div>
-          <span class="met-num ${cls}">${pct}%</span>
+          <span class="met-num ${cls}">${formatPercent(row.val)}</span>
         </div>
       `;
     }).join("");
@@ -1461,7 +1467,7 @@ function renderAttackBreakdown(results, bestModel) {
   ];
 
   document.getElementById("attackRows").innerHTML = attacks.map(attack => {
-    const pct = Math.round((best[attack.key] || 0) * 100);
+    const pct = Number(best[attack.key] || 0) * 100;
     const ci = attack.ciKey ? (best[attack.ciKey] || "CI unavailable") : "structural score";
     const color = pct <= 10 ? "var(--md-success)" : pct <= 20 ? "var(--md-warning)" : "var(--md-error)";
     return `
@@ -1472,7 +1478,7 @@ function renderAttackBreakdown(results, bestModel) {
           <div class="atk-sub">${attack.sub}</div>
         </div>
         <div style="text-align:right">
-          <div class="atk-pct" style="color:${color}">${pct}%</div>
+          <div class="atk-pct" style="color:${color}">${formatPercent(best[attack.key])}</div>
           <div class="atk-ci">${escHtml(ci)}</div>
         </div>
       </div>
@@ -1587,7 +1593,7 @@ function renderTable(results, bestModel) {
             <td class="c-model">${escHtml(result.model)}</td>
             <td>
               <span class="${maxRisk <= 0.1 ? "c-good" : maxRisk <= 0.2 ? "c-warn" : "c-bad"}">Highest risk ${((maxRisk || 0) * 100).toFixed(1)}%</span><br>
-              <span style="font-size:0.75rem;color:var(--md-on-surf-var)">S-O ${((result.singling_out_risk || 0) * 100).toFixed(0)}% · Link ${((result.linkability_risk || 0) * 100).toFixed(0)}% · CMLA ${((result.cmla_risk || 0) * 100).toFixed(0)}%</span>
+              <span style="font-size:0.75rem;color:var(--md-on-surf-var)">S-O ${formatPercent(result.singling_out_risk)} · Link ${formatPercent(result.linkability_risk)} · CMLA ${formatPercent(result.cmla_risk)}</span>
             </td>
             <td>
               <span class="${avgQuality >= 70 ? "c-good" : "c-warn"}">Average quality ${avgQuality.toFixed(1)}%</span><br>
@@ -1636,6 +1642,10 @@ function parseCsvText(text, rowLimit = 4) {
   let current = "";
   let row = [];
   let inQuotes = false;
+  const firstLine = String(text || "").split(/\r?\n/, 1)[0] || "";
+  const delimiter = (firstLine.split(";").length > firstLine.split(",").length)
+    ? ";"
+    : ",";
 
   for (let i = 0; i < text.length; i += 1) {
     const char = text[i];
@@ -1648,7 +1658,7 @@ function parseCsvText(text, rowLimit = 4) {
       } else {
         inQuotes = !inQuotes;
       }
-    } else if (char === "," && !inQuotes) {
+    } else if (char === delimiter && !inQuotes) {
       row.push(current);
       current = "";
     } else if ((char === "\n" || char === "\r") && !inQuotes) {
@@ -1703,8 +1713,6 @@ function setStatus(text, className) {
 <script src="/phase2.js"></script>
 <script src="/phase2_models.js"></script>
 <script src="/phase2_chart.js"></script>
-<script src="/phase2_image_unlock.js"></script>
-<script src="/phase2_image_boot.js"></script>
 </body>
 </html>
 

@@ -53,10 +53,12 @@ class PrivacyAttacks:
         syn: pd.DataFrame,
         control: pd.DataFrame,
         n_attacks: int = 500,
+        random_seed: int = 42,
     ):
         self.real = real.reset_index(drop=True)
         self.syn = syn.reset_index(drop=True)
         self.control = control.reset_index(drop=True)
+        self.random_seed = int(random_seed)
         # Cap to the smallest dataset to avoid Anonymeter size errors
         self.n_attacks = min(n_attacks, len(real), len(control), len(syn))
         logger.info("PrivacyAttacks initialised | n_attacks=%d", self.n_attacks)
@@ -215,9 +217,20 @@ class PrivacyAttacks:
             # --- Step 3: adaptive threshold ---
             # Sample real-real pairwise distances to calibrate "too close"
             sample_size = min(500, len(real_scaled))
-            sample_idx = np.random.choice(len(real_scaled), sample_size, replace=False)
+            rng = np.random.default_rng(self.random_seed)
+            sample_idx = rng.choice(
+                len(real_scaled), sample_size, replace=False
+            )
             real_sample = real_scaled[sample_idx]
-            _, real_real_dists = pairwise_distances_argmin_min(real_sample, real_scaled)
+
+            # Exclude each sampled row itself. Including self-matches makes
+            # the nearest distance exactly zero and collapses the threshold.
+            real_real_dists = []
+            for source_index, row in zip(sample_idx, real_sample):
+                other_rows = np.delete(real_scaled, source_index, axis=0)
+                distances = np.linalg.norm(other_rows - row, axis=1)
+                real_real_dists.append(float(np.min(distances)))
+            real_real_dists = np.asarray(real_real_dists)
             threshold = np.percentile(real_real_dists, distance_percentile)
 
             # --- Step 4: measure how close synthetic points are to real medoids ---

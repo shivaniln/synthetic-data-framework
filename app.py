@@ -202,6 +202,26 @@ def allowed_csv(filename: str) -> bool:
     return "." in filename and filename.rsplit(".", 1)[1].lower() == "csv"
 
 
+def read_uploaded_csv(file_path):
+    """Read common comma- and semicolon-delimited public datasets."""
+    import pandas as pd
+
+    first_line = file_path.read_text(
+        encoding="utf-8",
+        errors="replace",
+    ).splitlines()[0]
+
+    delimiter = ";" if first_line.count(";") > first_line.count(",") else ","
+    decimal = "," if delimiter == ";" else "."
+
+    return pd.read_csv(
+        file_path,
+        sep=delimiter,
+        decimal=decimal,
+        na_values=["?", "-200", "-200.0"],
+    )
+
+
 @app.route("/api/upload", methods=["POST"])
 def upload_csv():
     if "file" not in request.files:
@@ -220,17 +240,22 @@ def upload_csv():
     uploaded_file.save(save_path)
 
     try:
-        import pandas as pd
-
-        dataframe = pd.read_csv(save_path)
+        dataframe = read_uploaded_csv(save_path)
         preview = dataframe.head(5).to_dict(orient="records")
 
-        return jsonify({
+        payload = {
             "filename": filename,
             "rows": int(len(dataframe)),
             "columns": list(dataframe.columns),
             "preview": preview,
-        })
+        }
+
+        # Flask's default JSON encoder may emit NaN, which is rejected by
+        # browser JSON.parse(). SafeEncoder converts missing values to null.
+        return app.response_class(
+            safe_dumps(payload),
+            mimetype="application/json",
+        )
 
     except Exception as exc:
         save_path.unlink(missing_ok=True)
@@ -478,6 +503,7 @@ def run_tabular_pipeline(config: dict) -> None:
                 synthetic_dataframe,
                 control_dataframe,
                 n_attacks=number_of_attacks,
+                random_seed=random_seed,
             )
 
             singling_out = attacker.singling_out()

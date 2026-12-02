@@ -31,12 +31,12 @@
       timeClass: "med"
     },
     full: {
-      rows: 8000,
+      rows: 250000,
       blockSize: 48,
-      queries: 200,
+      queries: 1000,
       label: "Full sequence",
-      desc: "8k rows - 48-step sequence blocks",
-      timeLabel: "~2 min",
+      desc: "All available rows - 48-step sequence blocks",
+      timeLabel: "~5 min",
       timeClass: "slow"
     }
   };
@@ -58,6 +58,19 @@
 
   function isTimeSeries() {
     return state.modality === "time_series";
+  }
+
+  function formatPercent(value, decimals = 2) {
+    const numeric = Number(value);
+    if (!Number.isFinite(numeric)) return "N/A";
+    return `${(numeric * 100).toFixed(decimals).replace(/0+$/, "").replace(/\.$/, "")}%`;
+  }
+
+  function timeSeriesModelKey(modelName) {
+    const key = String(modelName || "").toLowerCase();
+    if (key.includes("block") || key.includes("bootstrap")) return "block_bootstrap";
+    if (key.includes("fourier")) return "fourier_surrogate";
+    return key.replace(/[^a-z0-9_]+/g, "_").replace(/^_+|_+$/g, "");
   }
 
   function addPhase2Styles() {
@@ -161,13 +174,6 @@
         </span>
       </button>
 
-      <button id="imageModalityButton" class="modality-btn" type="button">
-        <span class="modality-btn-icon">▧</span>
-        <span>
-          <span class="modality-btn-title">Image data</span>
-          <span class="modality-btn-sub">Local image audit</span>
-        </span>
-      </button>
     `;
 
     uploadZone.parentNode.insertBefore(picker, uploadZone);
@@ -400,9 +406,10 @@
         block_bootstrap: {
           block_size: settings.blockSize,
           noise_scale: 0.03,
-          window_size: Math.max(6, Math.floor(settings.blockSize / 2)),
+          window_size: Math.max(6, settings.blockSize),
           max_queries: settings.queries,
-          random_seed: 42
+          random_seed: 42,
+          privacy_repeats: 5
         }
       },
       privacy_thresholds: {
@@ -490,7 +497,7 @@
       ];
 
       const metricsHtml = metrics.map(metric => {
-        const percentage = Math.round(metric.value * 100);
+        const percentage = metric.value * 100;
         const good = metric.type === "risk"
           ? metric.value <= metric.threshold
           : metric.value >= metric.threshold;
@@ -507,7 +514,7 @@
                 style="width:${width}%"></div>
             </div>
             <span class="met-num ${good ? "good" : "bad"}">
-              ${percentage}%
+              ${formatPercent(metric.value)}
             </span>
           </div>
         `;
@@ -593,7 +600,14 @@
           <div class="atk-pct" style="color:${color}">
             ${(risk * 100).toFixed(1)}%
           </div>
-          <div class="atk-ci">lower is safer</div>
+          <div class="atk-ci">
+            ${Number(best.privacy_close_windows || 0).toLocaleString()}/
+            ${Number(best.privacy_queries_evaluated || 0).toLocaleString()} close windows
+          </div>
+          <div class="atk-ci">
+            threshold ${Number(best.privacy_baseline_threshold || 0).toFixed(3)}
+            · p95 ${Number(best.privacy_distance_p95 || 0).toFixed(3)}
+          </div>
         </div>
       </div>
     `;
@@ -612,7 +626,7 @@
     try {
       const response = await fetch(
         `/api/download/${encodeURIComponent(
-          `${bestModel}_time_series_synthetic.csv`
+          `${timeSeriesModelKey(bestModel)}_time_series_synthetic.csv`
         )}`
       );
 
@@ -718,20 +732,20 @@
 
           return `
             <tr>
-              <td class="c-model">Block Bootstrap</td>
+              <td class="c-model">${result.model}</td>
               <td class="${
                 result.sequence_similarity_risk <= 0.1
                   ? "c-good"
                   : "c-bad"
               }">
-                ${(result.sequence_similarity_risk * 100).toFixed(1)}%
+                ${formatPercent(result.sequence_similarity_risk)}
               </td>
-              <td>${(result.trend_similarity * 100).toFixed(1)}%</td>
+              <td>${formatPercent(result.trend_similarity)}</td>
               <td>
-                ${(result.autocorrelation_similarity * 100).toFixed(1)}%
+                ${formatPercent(result.autocorrelation_similarity)}
               </td>
               <td>
-                ${(result.distribution_similarity * 100).toFixed(1)}%
+                ${formatPercent(result.distribution_similarity)}
               </td>
               <td style="font-weight:700">
                 ${Number(result.composite_score || 0).toFixed(3)}
@@ -768,26 +782,26 @@
 
     document.getElementById("vDownloadBtn").onclick = () => {
       downloadFile(
-        `${summary.recommended_model}_time_series_synthetic.csv`
+        `${timeSeriesModelKey(summary.recommended_model)}_time_series_synthetic.csv`
       );
     };
 
     document.getElementById("vMetrics").innerHTML = [
       {
         name: "Sequence privacy risk",
-        value: `${(best.sequence_similarity_risk * 100).toFixed(1)}%`
+        value: formatPercent(best.sequence_similarity_risk)
       },
       {
         name: "Trend similarity",
-        value: `${(best.trend_similarity * 100).toFixed(1)}%`
+        value: formatPercent(best.trend_similarity)
       },
       {
         name: "Autocorrelation",
-        value: `${(best.autocorrelation_similarity * 100).toFixed(1)}%`
+        value: formatPercent(best.autocorrelation_similarity)
       },
       {
         name: "Distribution match",
-        value: `${(best.distribution_similarity * 100).toFixed(1)}%`
+        value: formatPercent(best.distribution_similarity)
       },
       {
         name: "Composite score",

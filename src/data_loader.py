@@ -102,7 +102,13 @@ class DataLoader:
             raise DataLoaderError(f"File not found: {self.file_path}")
 
         try:
-            df = pd.read_csv(self.file_path)
+            # UCI datasets may use commas, semicolons, or tabs. Let pandas
+            # detect the separator instead of treating a whole row as one column.
+            df = pd.read_csv(
+                self.file_path,
+                sep=None,
+                engine="python",
+            )
         except Exception as exc:
             raise DataLoaderError(f"Could not parse CSV: {exc}") from exc
 

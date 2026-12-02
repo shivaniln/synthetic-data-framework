@@ -18,6 +18,7 @@ from dataclasses import dataclass, field
 import numpy as np
 import pandas as pd
 from sklearn.ensemble import RandomForestClassifier
+from sklearn.metrics import accuracy_score
 from sklearn.preprocessing import LabelEncoder
 from sklearn.model_selection import cross_val_score
 
@@ -110,11 +111,19 @@ class StatisticalMetrics:
             logger.warning("Fewer than 2 shared numeric columns — correlation similarity undefined.")
             return 0.0
 
-        diff = np.abs(real_corr.loc[shared_cols, shared_cols] - syn_corr.loc[shared_cols, shared_cols])
-        # Exclude diagonal (always 0 diff — self-correlation = 1)
-        np.fill_diagonal(diff.values, 0)
-        n = len(shared_cols)
-        mean_diff = diff.values.sum() / (n * (n - 1)) if n > 1 else 0.0
+        diff = np.abs(
+            real_corr.loc[shared_cols, shared_cols]
+            - syn_corr.loc[shared_cols, shared_cols]
+        )
+        # Constant columns have undefined correlations. Exclude those pairs
+        # instead of allowing NaN to invalidate the complete utility score.
+        values = diff.to_numpy(dtype=float)
+        np.fill_diagonal(values, np.nan)
+        finite_values = values[np.isfinite(values)]
+        if finite_values.size == 0:
+            logger.warning("No finite off-diagonal correlations were available.")
+            return 0.0
+        mean_diff = float(finite_values.mean())
         return float(1.0 - mean_diff)
 
     # ------------------------------------------------------------------
@@ -222,9 +231,8 @@ class StatisticalMetrics:
 
             clf_tstr = RandomForestClassifier(n_estimators=100, random_state=42, n_jobs=-1)
             clf_tstr.fit(X_syn, y_syn)
-            # Evaluate on real held-out data using cross-val (5-fold)
-            tstr_scores = cross_val_score(clf_tstr, X_real, y_real, cv=5, scoring="accuracy")
-            tstr_acc = float(tstr_scores.mean())
+            # Evaluate the synthetic-trained model directly on real records.
+            tstr_acc = float(accuracy_score(y_real, clf_tstr.predict(X_real)))
 
             # Baseline: train and test on real (TRTR)
             clf_trtr = RandomForestClassifier(n_estimators=100, random_state=42, n_jobs=-1)

@@ -56,6 +56,15 @@ class TimeSeriesPrivacyResult:
     risk_score: float
     threshold: float
     notes: str
+    queries_evaluated: int = 0
+    control_windows: int = 0
+    synthetic_windows: int = 0
+    close_windows: int = 0
+    distance_min: float | None = None
+    distance_median: float | None = None
+    distance_p95: float | None = None
+    distance_max: float | None = None
+    repeats: int = 1
 
 
 class TimeSeriesLoader:
@@ -71,15 +80,45 @@ class TimeSeriesLoader:
 
     def load_and_prepare(self) -> TimeSeriesLoadResult:
         """Read and prepare a CSV dataset for sequence generation."""
-        df = pd.read_csv(self.file_path)
+        df = self._read_csv()
         original_shape = df.shape
+
+        # The UCI Air Quality file stores date and time separately. Combine
+        # them before timestamp detection so hourly observations remain in
+        # chronological order.
+        date_column = self._find_column(df, "date")
+        time_column = self._find_column(df, "time")
+        timestamp_format: str | None = None
+
+        if date_column and time_column:
+            df["timestamp"] = (
+                df[date_column].astype(str).str.strip()
+                + " "
+                + df[time_column].astype(str).str.strip()
+            )
+            df = df.drop(columns=[date_column, time_column])
+            self.timestamp_column = "timestamp"
+            # UCI Air Quality uses values such as 10/03/2004 and 18.00.00.
+            timestamp_format = "%d/%m/%Y %H.%M.%S"
+
+        df = df.dropna(how="all", axis=0)
+        df = df.dropna(how="all", axis=1)
 
         timestamp_column = self._detect_timestamp_column(df)
 
-        df[timestamp_column] = pd.to_datetime(
-            df[timestamp_column],
-            errors="coerce",
-        )
+        if timestamp_format:
+            df[timestamp_column] = pd.to_datetime(
+                df[timestamp_column],
+                format=timestamp_format,
+                errors="coerce",
+            )
+        else:
+            # Keep support for ordinary ISO and other standard timestamp CSVs.
+            df[timestamp_column] = pd.to_datetime(
+                df[timestamp_column],
+                errors="coerce",
+                format="mixed",
+            )
 
         df = df.dropna(subset=[timestamp_column]).copy()
 
@@ -123,6 +162,32 @@ class TimeSeriesLoader:
             original_shape=original_shape,
             cleaned_shape=df.shape,
         )
+
+    def _read_csv(self) -> pd.DataFrame:
+        """Read comma or semicolon CSV files with their decimal convention."""
+        first_line = self.file_path.read_text(
+            encoding="utf-8",
+            errors="replace",
+        ).splitlines()[0]
+
+        delimiter = ";" if first_line.count(";") > first_line.count(",") else ","
+        decimal = "," if delimiter == ";" else "."
+
+        return pd.read_csv(
+            self.file_path,
+            sep=delimiter,
+            decimal=decimal,
+            na_values=["?", "-200", "-200.0"],
+        )
+
+    @staticmethod
+    def _find_column(df: pd.DataFrame, name: str) -> str | None:
+        """Find a column without depending on capitalization or whitespace."""
+        target = name.strip().lower()
+        for column in df.columns:
+            if str(column).strip().lower() == target:
+                return column
+        return None
 
     def _detect_timestamp_column(self, df: pd.DataFrame) -> str:
         """Use a supplied timestamp column or detect a likely one."""
@@ -652,6 +717,7 @@ class TimeSeriesPrivacyEvaluator:
         window_size: int = 12,
         max_queries: int = 100,
         random_seed: int = 42,
+        repeats: int = 5,
     ):
         self.control_df = control_df.reset_index(drop=True)
         self.synthetic_df = synthetic_df.reset_index(drop=True)
@@ -659,6 +725,7 @@ class TimeSeriesPrivacyEvaluator:
         self.window_size = window_size
         self.max_queries = max_queries
         self.random_seed = random_seed
+        self.repeats = max(1, int(repeats))
 
     def sequence_similarity_risk(self) -> TimeSeriesPrivacyResult:
         """Calculate the proportion of unusually close synthetic windows."""
@@ -673,19 +740,25 @@ class TimeSeriesPrivacyEvaluator:
                 risk_score=0.0,
                 threshold=0.0,
                 notes="Not enough rows to create sequence windows.",
+                queries_evaluated=0,
+                control_windows=len(control_windows),
+                synthetic_windows=len(synthetic_windows),
+                repeats=self.repeats,
             )
 
         control_matrix = np.vstack(control_windows)
+        synthetic_matrix = np.vstack(synthetic_windows)
 
-        synthetic_matrix = np.vstack(
-            synthetic_windows[:self.max_queries]
-        )
+        # Use the control-set scale for both datasets. Standardizing the
+        # two matrices independently would make their distances incomparable.
+        control_mean = control_matrix.mean(axis=0)
+        control_std = control_matrix.std(axis=0)
+        control_std[control_std < 1e-8] = 1.0
 
-        control_matrix = self._standardize(control_matrix)
-
-        synthetic_matrix = self._standardize(
-            synthetic_matrix
-        )
+        control_matrix = (control_matrix - control_mean) / control_std
+        synthetic_matrix = (
+            synthetic_matrix - control_mean
+        ) / control_std
 
         baseline_distances = self._pairwise_nearest_distances(
             control_matrix
@@ -695,26 +768,47 @@ class TimeSeriesPrivacyEvaluator:
             np.quantile(baseline_distances, 0.05)
         )
 
-        close_count = 0
+        # Draw an independent, seeded sample for each repeat. The default
+        # configuration therefore evaluates 5,000 windows instead of only
+        # the first 1,000 windows.
+        query_count = min(max(1000, self.max_queries), len(synthetic_windows))
+        rng = np.random.default_rng(self.random_seed)
+        nearest_distances = []
 
-        for synthetic_window in synthetic_matrix:
-            distances = np.linalg.norm(
-                control_matrix - synthetic_window,
-                axis=1,
+        for _ in range(self.repeats):
+            selected = rng.choice(
+                len(synthetic_matrix),
+                size=query_count,
+                replace=False,
             )
+            for synthetic_window in synthetic_matrix[selected]:
+                distances = np.linalg.norm(
+                    control_matrix - synthetic_window,
+                    axis=1,
+                )
+                nearest_distances.append(float(np.min(distances)))
 
-            if float(np.min(distances)) <= threshold:
-                close_count += 1
-
-        risk_score = close_count / len(synthetic_matrix)
+        nearest_distances = np.asarray(nearest_distances)
+        close_count = int(np.sum(nearest_distances <= threshold))
+        risk_score = close_count / len(nearest_distances)
 
         return TimeSeriesPrivacyResult(
             risk_score=float(risk_score),
             threshold=threshold,
             notes=(
                 "Risk is the proportion of sampled synthetic sequence "
-                "windows that are unusually close to a control-set window."
+                "windows that are unusually close to a control-set window; "
+                f"{self.repeats} seeded samples were aggregated."
             ),
+            queries_evaluated=len(nearest_distances),
+            control_windows=len(control_windows),
+            synthetic_windows=len(synthetic_windows),
+            close_windows=close_count,
+            distance_min=float(np.min(nearest_distances)),
+            distance_median=float(np.median(nearest_distances)),
+            distance_p95=float(np.quantile(nearest_distances, 0.95)),
+            distance_max=float(np.max(nearest_distances)),
+            repeats=self.repeats,
         )
 
     def _build_windows(
@@ -860,6 +954,7 @@ class TimeSeriesModality:
             random_seed=int(
                 kwargs.get("random_seed", 42)
             ),
+            repeats=int(kwargs.get("privacy_repeats", 5)),
         )
 
     def available_models(self) -> list[str]:

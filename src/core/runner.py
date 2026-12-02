@@ -210,6 +210,9 @@ class TimeSeriesAuditRunner:
                     random_seed=int(
                         model_config.get("random_seed", 42)
                     ),
+                    privacy_repeats=int(
+                        model_config.get("privacy_repeats", 5)
+                    ),
                 )
 
                 privacy_result = (
@@ -219,7 +222,11 @@ class TimeSeriesAuditRunner:
                 self.emit(
                     "info",
                     "  Sequence similarity risk: "
-                    f"{privacy_result.risk_score:.1%}",
+                    f"{privacy_result.risk_score:.1%} "
+                    f"({privacy_result.close_windows}/"
+                    f"{privacy_result.queries_evaluated} windows) | "
+                    f"threshold={privacy_result.threshold:.4f} | "
+                    f"distance p95={privacy_result.distance_p95:.4f}",
                 )
 
                 self.emit(
@@ -285,6 +292,44 @@ class TimeSeriesAuditRunner:
                     "sequence_similarity_risk": round(
                         privacy_result.risk_score,
                         4,
+                    ),
+                    "sequence_length": int(
+                        model_config.get("window_size", 12)
+                    ),
+                    "privacy_queries_evaluated": int(
+                        privacy_result.queries_evaluated
+                    ),
+                    "privacy_close_windows": int(
+                        privacy_result.close_windows
+                    ),
+                    "privacy_repeats": int(
+                        privacy_result.repeats
+                    ),
+                    "control_windows": int(
+                        privacy_result.control_windows
+                    ),
+                    "synthetic_windows": int(
+                        privacy_result.synthetic_windows
+                    ),
+                    "privacy_baseline_threshold": round(
+                        privacy_result.threshold,
+                        6,
+                    ),
+                    "privacy_distance_min": round(
+                        privacy_result.distance_min or 0.0,
+                        6,
+                    ),
+                    "privacy_distance_median": round(
+                        privacy_result.distance_median or 0.0,
+                        6,
+                    ),
+                    "privacy_distance_p95": round(
+                        privacy_result.distance_p95 or 0.0,
+                        6,
+                    ),
+                    "privacy_distance_max": round(
+                        privacy_result.distance_max or 0.0,
+                        6,
                     ),
                     "trend_similarity": round(
                         utility_result.trend_similarity,

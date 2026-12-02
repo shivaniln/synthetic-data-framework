@@ -16,9 +16,9 @@
       queries: 100
     },
     full: {
-      rows: 8000,
+      rows: 250000,
       blockSize: 48,
-      queries: 200
+      queries: 1000
     }
   };
 
@@ -78,11 +78,6 @@
         <div class="toggle-switch on disabled"></div>
       </div>
 
-      <div class="time-series-note">
-        Both generators use the same chronological split and are compared
-        using sequence privacy risk, trend similarity, autocorrelation,
-        and distribution similarity.
-      </div>
     `;
 
     document.getElementById("cfgModelCount").textContent =
@@ -124,20 +119,22 @@
           noise_scale: 0.03,
           window_size: Math.max(
             6,
-            Math.floor(settings.blockSize / 2)
+            settings.blockSize
           ),
           max_queries: settings.queries,
-          random_seed: 42
+          random_seed: 42,
+          privacy_repeats: 5
         },
         fourier_surrogate: {
           harmonics: settings.blockSize,
           noise_scale: 0.03,
           window_size: Math.max(
             6,
-            Math.floor(settings.blockSize / 2)
+            settings.blockSize
           ),
           max_queries: settings.queries,
-          random_seed: 42
+          random_seed: 42,
+          privacy_repeats: 5
         }
       },
       privacy_thresholds: {

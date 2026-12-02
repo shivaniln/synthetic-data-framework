@@ -3,6 +3,10 @@
 
   const previousHandleFileSelect = window.handleFileSelect;
   const previousRenderResults = window.renderResults;
+  const chartCard = document.querySelector(".chart-card");
+  const defaultChartCardMarkup = chartCard
+    ? chartCard.innerHTML
+    : "";
 
   function parseFullCsv(text) {
     const parsed = parseCsvText(text, 10000);
@@ -304,6 +308,16 @@
   }
 
   window.renderResults = async function renderResults(summary) {
+    // The time-series view replaces the shared chart card with a sequence
+    // chart. Restore the tabular chart shell before the next tabular run.
+    if (
+      summary?.modality !== "time_series" &&
+      chartCard &&
+      !chartCard.querySelector("#chartDots")
+    ) {
+      chartCard.innerHTML = defaultChartCardMarkup;
+    }
+
     await previousRenderResults(summary);
 
     if (summary?.modality === "time_series") {

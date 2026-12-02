@@ -157,6 +157,7 @@ class CTGANGenerator(BaseGenerator):
             self.metadata,
             epochs=epochs,
             batch_size=batch_size,
+            enable_gpu=False,
         )
 
     def _fit(self, df: pd.DataFrame) -> None:
@@ -187,6 +188,7 @@ class TVAEGenerator(BaseGenerator):
             self.metadata,
             epochs=epochs,
             batch_size=batch_size,
+            enable_gpu=False,
         )
 
     def _fit(self, df: pd.DataFrame) -> None:
