@@ -384,7 +384,7 @@ def run_tabular_pipeline(config: dict) -> None:
         f"Dropped: {loaded_data.dropped_columns or 'none'}",
     )
 
-    max_rows = int(config.get("max_rows", 2000))
+    max_rows = int(config.get("max_rows", 32000))
     random_seed = int(config.get("random_seed", 42))
 
     if len(real_dataframe) > max_rows:
@@ -448,7 +448,7 @@ def run_tabular_pipeline(config: dict) -> None:
     )
 
     target_column = config.get("target_col") or None
-    number_of_attacks = int(config.get("n_attacks", 500))
+    number_of_attacks = int(config.get("n_attacks", 1000))
 
     for model_name, model_config in selected_models.items():
         emit("info", f"--- {model_name.upper()} ---")

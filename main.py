@@ -41,7 +41,7 @@ logger = logging.getLogger("midst.main")
 
 RUN_CONFIG = {
     # Data
-    "max_rows": 2000,               # subsample cap (None = no cap)
+    "max_rows": 32000,              # final comparison cap
     "train_ratio": 0.5,             # fraction used for training; remainder = control
     "random_seed": 42,
 
@@ -82,7 +82,7 @@ RUN_CONFIG = {
     "target_col": None,             # e.g. "income" for Adult Census
 
     # Attack config
-    "n_attacks": 500,               # reduce to 50–100 for quick demo runs
+    "n_attacks": 1000,              # Anonymeter queries per attack
 
     # Output
     "output_dir": "data/output",
